@@ -16,6 +16,7 @@
   #bJump { width: 110px; height: 110px; border-radius: 50%; font-size: 20px; font-weight: bold; pointer-events: auto; }
   #bPause, #bFull { position: fixed; top: 40px; right: 10px; width: 44px; height: 44px; font-size: 18px; pointer-events: auto; display: none; }
   #bFull { right: 62px; font-size: 22px; }
+  #bMusic { position: fixed; top: 40px; right: 114px; width: 44px; height: 44px; font-size: 20px; pointer-events: auto; display: none; }
 </style>
 </head>
 <body>
@@ -31,6 +32,7 @@
 </div>
 <div class="btn" id="bPause">II</div>
 <div class="btn" id="bFull">⛶</div>
+<div class="btn" id="bMusic">♪</div>
 
 <script>
 'use strict';
@@ -68,18 +70,31 @@ const DIFFS = {
   hard:   { name: 'HARD',   lives: 3, mins: 15, scorp: .80, crocC: 100, crocO: 110, log: 1.4, shiftDiv: 60 }
 };
 const DIFF_ORDER = ['easy', 'normal', 'hard'];
-const MAP_NAMES = { classic: 'CLASSIC JUNGLE', random: 'NEW RANDOM JUNGLE' };
+const MAP_NAMES = { classic: 'CLASSIC JUNGLE', random: 'NEW RANDOM JUNGLE', daily: 'DAILY JUNGLE' };
+const MAP_ORDER = ['classic', 'random', 'daily'];
+const MAP_SHORT = { classic: 'CLASSIC', random: 'RANDOM', daily: 'DAILY' };
+const POWERS = { boots: 'Speed Boots', shield: 'Shield', machete: 'Machete' };
+
+// Daily Jungle: everyone gets the same map on the same day
+function todayStr() { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+function todayLabel() { return new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); }
+function dailySeed() { const s = todayStr(); let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
 
 // ---------- saved settings ----------
-const settings = { diff: 'normal', map: 'classic' };
+const settings = { diff: 'normal', map: 'classic', music: true };
 try {
   const s = JSON.parse(localStorage.getItem('canopyQuestSettings') || '{}');
   if (DIFFS[s.diff]) settings.diff = s.diff;
   if (MAP_NAMES[s.map]) settings.map = s.map;
+  if (typeof s.music === 'boolean') settings.music = s.music;
 } catch (e) { }
 function saveSettings() { try { localStorage.setItem('canopyQuestSettings', JSON.stringify(settings)); } catch (e) { } }
+function mapKey() { return settings.diff + '_' + settings.map + (settings.map === 'daily' ? '_' + todayStr() : ''); }
 function highKey() { return 'canopyQuestHigh_' + settings.diff + '_' + settings.map; }
-function topKey() { return 'canopyQuestTop_' + settings.diff + '_' + settings.map; }
+function topKey() { return 'canopyQuestTop_' + mapKey(); }
+function bestKey() { return 'canopyQuestBest_' + mapKey(); }
+function loadBest() { try { return parseInt(localStorage.getItem(bestKey()) || '0', 10) || 0; } catch (e) { return 0; } }
+function fmtTime(frames) { const s = frames / 60; const m = Math.floor(s / 60); return m + ':' + (s - m * 60).toFixed(1).padStart(4, '0'); }
 // top-5 table per difficulty + map; carries over a single high score saved by the older version
 function loadTop() {
   let t = [];
@@ -144,6 +159,24 @@ function buildMap(seed) {
   let cand = list.filter(s => s.i >= 6 && (s.pit === 'none' || s.pit === 'shift') && s.obj === 'none');
   if (!cand.length) cand = list.filter(s => s.i >= 6 && s.pit === 'none' && s.obj !== 'treasure');
   if (cand.length) { const s = cand[Math.floor(pr() * cand.length)]; s.obj = 'none'; s.pick = true; }
+
+  // extras (monkeys, bats, weather) use their own random numbers so the classic layout never changes
+  for (const s of list) {
+    const x = mulberry((s.i * 40503 + seed * 31 + 11) >>> 0);
+    s.monkey = s.i > 2 && x() < .3 ? [150, 250, 400, 480][Math.floor(x() * 4)] : 0;
+    s.bat = s.i > 2 && x() < (s.under === 'scorp' ? .12 : .5);
+    const w = x();
+    s.weather = s.i < 4 ? 'clear' : w < .15 ? 'night' : w < .3 ? 'rain' : 'clear';
+  }
+  // power-ups on quiet surface screens: 3 speed boots, 3 shields, 1 machete
+  const xr = mulberry((seed * 13 + 5) >>> 0);
+  const spots = list.filter(s => s.i >= 3 && s.obj !== 'treasure' && !s.pick);
+  for (let k = spots.length - 1; k > 0; k--) { const j = Math.floor(xr() * (k + 1)); [spots[k], spots[j]] = [spots[j], spots[k]]; }
+  ['machete', 'boots', 'shield', 'boots', 'shield', 'boots', 'shield'].forEach((p, k) => { if (spots[k]) spots[k].power = p; });
+  // secret rooms behind cracked bricks on 3 scorpion tunnels (the pickaxe opens them)
+  const rooms = list.filter(s => s.i >= 4 && s.under === 'scorp' && !s.utreasure);
+  for (let k = rooms.length - 1; k > 0; k--) { const j = Math.floor(xr() * (k + 1)); [rooms[k], rooms[j]] = [rooms[j], rooms[k]]; }
+  rooms.slice(0, 3).forEach(s => { s.secret = xr() < .5 ? 200 : 440; });
   return list;
 }
 function countTreasure(list) { return list.reduce((n, s) => n + (s.obj === 'treasure' ? 1 : 0) + (s.utreasure ? 1 : 0), 0); }
@@ -151,7 +184,7 @@ let screens = buildMap(CLASSIC_SEED);
 let TOTAL_T = countTreasure(screens);
 
 // ---------- audio ----------
-let AC = null, master = null, ambGain = null, noiseBuf = null, ambTarget = -1;
+let AC = null, master = null, ambGain = null, noiseBuf = null, ambTarget = -1, rainGain = null, rainTarget = -1, musicGain = null, musicOn = -1;
 let muted = false;
 function ac() {
   if (!AC) {
@@ -166,6 +199,12 @@ function ac() {
       const bp = AC.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 900; bp.Q.value = .4;
       ambGain = AC.createGain(); ambGain.gain.value = 0;
       src.connect(bp).connect(ambGain).connect(master); src.start();
+      // rain hiss
+      const rs = AC.createBufferSource(); rs.buffer = noiseBuf; rs.loop = true;
+      const hp = AC.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 2500;
+      rainGain = AC.createGain(); rainGain.gain.value = 0;
+      rs.connect(hp).connect(rainGain).connect(master); rs.start(.3);
+      musicGain = AC.createGain(); musicGain.gain.value = 0; musicGain.connect(master);
     } catch (e) { AC = null; }
   }
   if (AC && AC.state === 'suspended') AC.resume();
@@ -217,20 +256,77 @@ const SFX = {
   smash: () => { noise(.4, 1200, .14, 'lowpass', 200); tone(95, .22, 'square', .08, -40); },
   pick: () => [440, 660, 880, 1320].forEach((f, i) => tone(f, .1, 'triangle', .07, 0, i * .08)),
   tip: () => { tone(988, .06, 'sine', .04); tone(1319, .08, 'sine', .04, 0, .07); },
+  bonk: () => { tone(300, .08, 'square', .08, -150); noise(.12, 800, .08); },
+  toss: () => tone(700, .12, 'sine', .03, -300),
+  bat: () => { tone(2400, .05, 'square', .02, 600); tone(2800, .05, 'square', .02, 400, .07); },
+  power: () => [523, 784, 659, 1047].forEach((f, i) => tone(f, .1, 'square', .06, 0, i * .07)),
+  shield: () => { tone(900, .3, 'sine', .08, -500); noise(.25, 3000, .05, 'highpass'); },
+  slash: () => noise(.18, 2500, .1, 'bandpass', 600),
+  gem: () => { tone(1568, .07, 'sine', .06); tone(2093, .1, 'sine', .06, 0, .06); },
+  door: () => { noise(.5, 900, .14, 'lowpass', 150); tone(70, .4, 'square', .07, -20); },
+  thunder: () => { noise(1.6, 400, .16, 'lowpass', 60); },
   start: () => [392, 523, 659, 784].forEach((f, i) => tone(f, .14, 'triangle', .07, 0, i * .1)),
   win: () => [523, 659, 784, 1047, 784, 1047, 1319].forEach((f, i) => tone(f, .16, 'square', .06, 0, i * .12)),
   over: () => [392, 330, 262, 196].forEach((f, i) => tone(f, .25, 'triangle', .08, 0, i * .2))
 };
 function updateAmbience() {
   if (!AC || !ambGain) return;
-  const t = (G.mode === 'play' && !G.paused) ? (P.level === 'under' ? .006 : .018) : 0;
+  const playing = G.mode === 'play' && !G.paused;
+  const t = playing ? (P.level === 'under' ? .006 : .018) : 0;
   if (t !== ambTarget) { ambTarget = t; ambGain.gain.setTargetAtTime(t, AC.currentTime, .4); }
+  const r = playing && P.level === 'top' && G.room < 0 && cur().weather === 'rain' ? .035 : 0;
+  if (r !== rainTarget) { rainTarget = r; rainGain.gain.setTargetAtTime(r, AC.currentTime, .5); }
+  runMusic(playing);
+}
+
+// ---------- chiptune music (a little looping jungle theme) ----------
+const BASS = [45, 0, 45, 52, 45, 0, 52, 45, 43, 0, 43, 50, 43, 0, 50, 43, 41, 0, 41, 48, 41, 0, 48, 41, 40, 0, 40, 47, 40, 0, 47, 52];
+const MEL = [69, 0, 72, 0, 76, 74, 72, 0, 67, 0, 69, 0, 71, 72, 74, 0, 72, 0, 69, 0, 65, 67, 69, 0, 64, 0, 67, 69, 71, 0, 76, 0];
+let musicNext = 0, musicStep = 0;
+function mtof(m) { return 440 * Math.pow(2, (m - 69) / 12); }
+function mnote(m, t, d, type, vol) {
+  const o = AC.createOscillator(), g = AC.createGain();
+  o.type = type; o.frequency.value = mtof(m);
+  g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + d);
+  o.connect(g).connect(musicGain); o.start(t); o.stop(t + d + .02);
+}
+function mperc(t, kick) {
+  if (kick) {
+    const o = AC.createOscillator(), g = AC.createGain();
+    o.frequency.setValueAtTime(120, t); o.frequency.exponentialRampToValueAtTime(40, t + .12);
+    g.gain.setValueAtTime(.25, t); g.gain.exponentialRampToValueAtTime(0.0001, t + .15);
+    o.connect(g).connect(musicGain); o.start(t); o.stop(t + .17);
+  } else {
+    const s = AC.createBufferSource(); s.buffer = noiseBuf;
+    const f = AC.createBiquadFilter(); f.type = 'highpass'; f.frequency.value = 6000;
+    const g = AC.createGain(); g.gain.setValueAtTime(.05, t); g.gain.exponentialRampToValueAtTime(0.0001, t + .04);
+    s.connect(f).connect(g).connect(musicGain); s.start(t, Math.random()); s.stop(t + .05);
+  }
+}
+function runMusic(playing) {
+  if (!musicGain) return;
+  const want = playing && settings.music && !muted;
+  if (want !== musicOn) { musicOn = want; musicGain.gain.setTargetAtTime(want ? .45 : 0, AC.currentTime, .15); }
+  if (!want) { musicNext = 0; return; }
+  const spb = 60 / 112 / 2;
+  if (musicNext < AC.currentTime) musicNext = AC.currentTime + .05;
+  const low = P.level === 'under';
+  while (musicNext < AC.currentTime + .15) {
+    const i = musicStep, t = musicNext;
+    if (BASS[i]) mnote(BASS[i], t, .22, 'triangle', .2);
+    if (MEL[i]) mnote(MEL[i] - (low ? 12 : 0), t, .18, low ? 'triangle' : 'square', low ? .08 : .045);
+    if (i % 8 === 0) mperc(t, true);
+    if (i % 4 === 2 && !low) mperc(t, false);
+    musicNext += spb; musicStep = (musicStep + 1) % 32;
+  }
 }
 
 // ---------- input ----------
 const K = {};
 const T = { left: false, right: false, up: false, down: false, jump: false };
 let pendingStart = false, pendingPause = false, pendingQuit = false, typed = '';
+function toggleMusic() { settings.music = !settings.music; saveSettings(); addFloaterSafe(settings.music ? 'MUSIC ON' : 'MUSIC OFF'); }
+function addFloaterSafe(text) { if (G.mode === 'play') addFloater(P.x, P.y - 60, text, '#8ef0ff'); }
 function toggleFS() {
   try {
     const d = document;
@@ -250,6 +346,7 @@ addEventListener('keydown', e => {
   }
   if (e.code === 'KeyM' && !e.repeat) setMuted(!muted);
   if (e.code === 'KeyF' && !e.repeat) toggleFS();
+  if (e.code === 'KeyN' && !e.repeat) toggleMusic();
   if (e.key && e.key.length === 1) {
     typed = (typed + e.key.toLowerCase()).slice(-12);
     if (typed.endsWith('jungle')) { typed = ''; cheat(); }
@@ -275,6 +372,8 @@ document.querySelectorAll('[data-k]').forEach(el => {
 if (isTouch && (document.fullscreenEnabled || document.webkitFullscreenEnabled)) document.getElementById('bFull').style.display = 'flex';
 document.getElementById('bPause').addEventListener('pointerdown', e => { e.preventDefault(); if (G.mode === 'play') pendingPause = true; });
 document.getElementById('bFull').addEventListener('pointerdown', e => { e.preventDefault(); toggleFS(); });
+if (isTouch) document.getElementById('bMusic').style.display = 'flex';
+document.getElementById('bMusic').addEventListener('pointerdown', e => { e.preventDefault(); ac(); toggleMusic(); });
 cv.addEventListener('pointerdown', () => {
   ac();
   if (G.mode === 'play') { if (G.paused) pendingQuit = true; }
@@ -325,11 +424,14 @@ function readInput() {
 const G = { mode: 'title', t: 0, screen: 0, rlogs: [], scorpX: 420, scorpDir: -1, floaters: [], paused: false, overT: 0, thudCD: 0, msg: '',
   leaves: [], bird: null, lastSwing: 0, score: 0, lives: 0, got: 0, col: [], colU: [],
   hasPick: false, broken: new Set(), parts: [], hinted: new Set(), banner: null,
-  top: [], rank: -1, endMode: 'over', ini: [0, 0, 0], iniPos: 0 };
+  top: [], rank: -1, endMode: 'over', ini: [0, 0, 0], iniPos: 0,
+  shield: false, boots: 0, machete: false, puGot: [], killed: new Set(), coconuts: [], monkeyT: 0, throwT: 0,
+  batX: 300, batDir: 1, room: -1, roomGems: {}, opened: new Set(), elapsed: 0, flash: 0, best: 0, newBest: false, drops: [] };
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
-const P = { x: 40, y: GY, vx: 0, jvx: 0, vy: 0, state: 'walk', level: 'top', face: 1, anim: 0, stumble: 0, slow: false, grabCD: 0, deadT: 0, sinkT: 0, hidden: false, cause: '' };
+const P = { x: 40, y: GY, vx: 0, jvx: 0, vy: 0, state: 'walk', level: 'top', face: 1, anim: 0, stumble: 0, slow: false, grabCD: 0, deadT: 0, sinkT: 0, hidden: false, cause: '', inv: 0 };
 let high = loadHigh();
 G.top = loadTop();
+G.best = loadBest();
 
 function cur() { return screens[G.screen]; }
 function hasLadder() { const p = cur().pit; return p === 'hole1' || p === 'hole3'; }
@@ -337,7 +439,10 @@ function hasLadder() { const p = cur().pit; return p === 'hole1' || p === 'hole3
 function newGame() {
   D = DIFFS[settings.diff];
   if (settings.map === 'classic') screens = buildMap(CLASSIC_SEED);
-  else {
+  else if (settings.map === 'daily') {
+    let seed = dailySeed(), tries = 0;
+    do { screens = buildMap(seed); seed = (seed + 7919) >>> 0; tries++; } while (countTreasure(screens) < 8 && tries < 50);
+  } else {
     let tries = 0;
     do { screens = buildMap((Math.random() * 1e9) >>> 0); tries++; } while (countTreasure(screens) < 8 && tries < 50);
   }
@@ -347,7 +452,9 @@ function newGame() {
   G.col = new Array(NUM).fill(false); G.colU = new Array(NUM).fill(false); G.got = 0; G.floaters = []; G.nextLife = 10000;
   G.leaves = []; G.bird = null;
   G.hasPick = false; G.broken = new Set(); G.parts = []; G.hinted = new Set(); G.banner = null; G.rank = -1;
-  Object.assign(P, { x: 40, y: GY, vx: 0, jvx: 0, vy: 0, state: 'walk', level: 'top', face: 1, anim: 0, stumble: 0, grabCD: 0, hidden: false });
+  G.shield = false; G.boots = 0; G.machete = false; G.puGot = new Array(NUM).fill(false); G.killed = new Set();
+  G.room = -1; G.roomGems = {}; G.opened = new Set(); G.elapsed = 0; G.flash = 0; G.newBest = false; G.best = loadBest();
+  Object.assign(P, { x: 40, y: GY, vx: 0, jvx: 0, vy: 0, state: 'walk', level: 'top', face: 1, anim: 0, stumble: 0, grabCD: 0, hidden: false, inv: 0 });
   enterScreen(0);
   SFX.start();
 }
@@ -357,11 +464,16 @@ function enterScreen(i) {
   const s = cur();
   G.rlogs = (ROLL_LOGS[s.obj] || []).map(x => ({ x }));
   G.scorpX = P.x < 320 ? 520 : 120;
-  G.leaves = []; G.parts = [];
+  G.leaves = []; G.parts = []; G.coconuts = []; G.throwT = 0; G.monkeyT = 60;
+  G.batX = P.x < 320 ? 560 : 80; G.batDir = P.x < 320 ? -1 : 1;
 }
 
 function endGame(mode, msg) {
-  G.endMode = mode; G.msg = msg; G.overT = 0; G.rank = -1;
+  G.endMode = mode; G.msg = msg; G.overT = 0; G.rank = -1; G.room = -1;
+  if (mode === 'win' && (!G.best || G.elapsed < G.best)) {
+    G.best = G.elapsed; G.newBest = true;
+    try { localStorage.setItem(bestKey(), String(G.elapsed)); } catch (e) { }
+  }
   G.top = loadTop();
   const qualifies = G.score > 0 && (G.top.length < 5 || G.score > G.top[G.top.length - 1].s);
   if (qualifies) { G.mode = 'initials'; G.ini = (G.lastIni || [0, 0, 0]).slice(); G.iniPos = 0; }
@@ -413,8 +525,12 @@ function checkHints() {
     else if (s.pit === 'shift') hint('shift', 'This tar pit opens and closes. Wait for it to shrink, then run!');
     else if (hasLadder()) hint('ladder', 'Hold DOWN at the middle hole to climb down the ladder.');
     else if (ROLL_LOGS[s.obj]) hint('logs', 'Jump over rolling logs. Bumping them costs points.');
-  } else if (P.state !== 'ladder') {
+    if (s.power && !G.puGot[s.i]) hint('power', 'A power-up! Run over it to grab it.');
+    if (s.weather === 'night') hint('night', 'Night falls in some parts of the jungle. Stay sharp!');
+  } else if (P.state !== 'ladder' && G.room < 0) {
     hint('tunnel', 'Each tunnel screen skips 3 areas. Climb a ladder to get back up.');
+    if (s.secret && G.hasPick) hint('crackPick', 'Cracked bricks in the wall! Stand in front and press UP to break in.');
+    else if (s.secret) hint('crackSee', 'Those bricks look cracked... remember this spot.');
   }
 }
 
@@ -430,6 +546,58 @@ function smashWall(wx) {
 }
 
 function addFloater(x, y, text, color = '#ffd54a') { G.floaters.push({ x, y, text, color, t: 80 }); }
+
+// ---------- damage, shield & power-ups ----------
+function hurt(cause) {
+  if (P.inv > 0 || P.state === 'dead' || P.state === 'sink') return;
+  if (G.shield) {
+    G.shield = false; P.inv = 90; SFX.shield();
+    addFloater(P.x, P.y - 50, 'SHIELD SAVED YOU!', '#8ef0ff');
+    return;
+  }
+  die(cause);
+}
+function bonk() { // coconut on the head: knocked down, not killed
+  if (P.inv > 0) return;
+  if (G.shield) { G.shield = false; P.inv = 90; SFX.shield(); addFloater(P.x, P.y - 50, 'SHIELD SAVED YOU!', '#8ef0ff'); return; }
+  SFX.bonk(); P.inv = 60;
+  if (P.state === 'walk') P.stumble = 45;
+  G.score = Math.max(0, G.score - 200);
+  addFloater(P.x, P.y - 50, 'BONK!  -200', '#ff9a8a');
+}
+function getPower(s) {
+  G.puGot[s.i] = true;
+  SFX.power();
+  if (s.power === 'boots') { G.boots = 30 * 60; showBanner('SPEED BOOTS! You run faster for 30 seconds.', 240); }
+  else if (s.power === 'shield') { G.shield = true; showBanner('SHIELD! It blocks the next hit from a creature, fire or coconut.', 300); }
+  else { G.machete = true; showBanner('MACHETE! Walk into snakes to clear them out of your way.', 300); }
+  addFloater(100, GY - 50, POWERS[s.power].toUpperCase() + '!', '#7dff8a');
+}
+
+// ---------- secret rooms ----------
+const ROOM_GEMS = [[80, 0], [130, 0], [265, -44], [320, 0], [375, -44], [510, 0], [560, 0], [605, 0]];
+const GEM_COLS = ['#ff4d6d', '#4dd2ff', '#7dff6a', '#ffd54a', '#c77dff', '#ff9f43', '#4dd2ff', '#ff4d6d'];
+function enterRoom(i) {
+  G.room = i;
+  if (!G.roomGems[i]) G.roomGems[i] = ROOM_GEMS.map(() => false);
+  P.x = cur().secret; P.y = TY; P.state = 'walk'; P.vy = 0;
+  showBanner('SECRET ROOM! Grab the gems. Press UP at the doorway to leave.', 240);
+}
+function leaveRoom() { G.room = -1; P.x = cur().secret; P.y = TY; P.state = 'walk'; }
+function tryDoor() {
+  const s = cur();
+  if (!s.secret || Math.abs(P.x - s.secret) > 14) return false;
+  if (!G.hasPick) {
+    if (!G.hinted.has('crackNoPick')) { G.hinted.add('crackNoPick'); showBanner('These bricks are cracked... a pickaxe could break through.'); }
+    return true;
+  }
+  if (!G.opened.has(s.i)) {
+    G.opened.add(s.i); SFX.door();
+    for (let k = 0; k < 22; k++) G.parts.push({ x: s.secret + Math.random() * 26 - 13, y: TY - 30 + Math.random() * 28, vx: (Math.random() * 2 - 1) * 2, vy: -Math.random() * 3, c: Math.random() < .5 ? '#a3402c' : '#6e2a1c', t: 50 + Math.random() * 30 });
+  }
+  enterRoom(s.i);
+  return true;
+}
 
 function addScore(n) {
   G.score += n;
@@ -527,12 +695,19 @@ function updWalk() {
   let dir = (I.right ? 1 : 0) - (I.left ? 1 : 0);
   if (p.stumble > 0) { p.stumble--; dir = 0; }
   if (dir) p.face = dir;
-  p.vx = dir * SPEED * (p.slow ? .5 : 1);
+  p.vx = dir * SPEED * (p.slow ? .5 : 1) * (G.boots > 0 ? 1.5 : 1);
   if (I.jumpP && p.stumble === 0) { p.state = 'air'; p.vy = -4.6; p.jvx = p.vx; SFX.jump(); return; }
+  if (G.room >= 0) {
+    if (I.upP && Math.abs(p.x - cur().secret) < 16) { leaveRoom(); return; }
+    p.x = Math.max(30, Math.min(W - 30, p.x + p.vx));
+    if (dir) { p.anim++; if (p.anim % 10 === 0) SFX.step(); }
+    return;
+  }
   if (p.level === 'top' && I.down && overLadderHole(p.x)) { grabLadder(); return; }
   if (p.level === 'under' && I.up && hasLadder() && Math.abs(p.x - 320) < 14) { p.state = 'ladder'; p.x = 320; return; }
+  if (p.level === 'under' && I.upP && tryDoor()) return;
   p.x += p.vx;
-  if (dir) { p.anim++; if (p.anim % 10 === 0) SFX.step(); }
+  if (dir) { p.anim++; if (p.anim % (G.boots > 0 ? 7 : 10) === 0) SFX.step(); }
   wallClamp();
   edges();
   if (p.level === 'top') landOn(surfaceAt(p.x));
@@ -541,6 +716,11 @@ function updWalk() {
 function updAir() {
   const p = P;
   p.x += p.jvx; p.vy += 0.25; p.y += p.vy;
+  if (G.room >= 0) {
+    p.x = Math.max(30, Math.min(W - 30, p.x));
+    if (p.vy > 0 && p.y >= TY) { p.y = TY; p.state = 'walk'; }
+    return;
+  }
   if (p.level === 'under' && p.y - 36 < CEIL) { p.y = CEIL + 36; if (p.vy < 0) p.vy = 0; }
   if (p.level === 'top' && cur().vine && p.grabCD <= 0) {
     const tp = vineTip();
@@ -628,11 +808,29 @@ function collect(kind, x, y) {
   return false;
 }
 
+function roomHazards() {
+  const gems = G.roomGems[G.room];
+  ROOM_GEMS.forEach(([gx, dy], k) => {
+    if (!gems[k] && Math.abs(P.x - gx) < 12 && P.y - 34 < TY + dy && P.y > TY + dy - 4) {
+      gems[k] = true; addScore(500); SFX.gem(); addFloater(gx, TY + dy - 30, '+500', GEM_COLS[k]);
+      if (gems.every(Boolean)) { addScore(2000); addFloater(320, 200, 'ROOM CLEARED!  +2000', '#7dff8a'); SFX.crown(); }
+    }
+  });
+}
+
 function hazards() {
   const p = P, s = cur();
   if (p.state !== 'walk' && p.state !== 'air') return;
   p.slow = false;
+  if (G.room >= 0) { roomHazards(); return; }
   if (p.level === 'top') {
+    if (s.power && !G.puGot[s.i] && Math.abs(p.x - 100) < 16 && p.y > GY - 40) getPower(s);
+    for (const c of G.coconuts) {
+      if (!c.landed && Math.abs(c.x - p.x) < 10 && c.y > p.y - 38 && c.y < p.y) { c.landed = true; c.t = 0; bonk(); }
+    }
+    if (s.obj === 'snake' && G.machete && !G.killed.has(s.i) && Math.abs(p.x - HAZ_X) < 18 && p.y > GY - 14) {
+      G.killed.add(s.i); SFX.slash(); addScore(200); addFloater(HAZ_X, GY - 40, 'SNAKE CLEARED!  +200', '#7dff8a');
+    }
     if (s.obj === 'treasure' && !G.col[s.i] && Math.abs(p.x - TREASURE_X) < 16 && p.y > GY - 34) {
       G.col[s.i] = true;
       if (collect(s.tkind, TREASURE_X, GY - 50)) return;
@@ -643,7 +841,7 @@ function hazards() {
       addFloater(TREASURE_X, GY - 50, 'PICKAXE!', '#ffffff');
       showBanner('You found the PICKAXE! Walk into any brick wall to smash it.', 360);
     }
-    if ((s.obj === 'fire' || s.obj === 'snake') && Math.abs(p.x - HAZ_X) < 13 && p.y > GY - 14) { die(s.obj); return; }
+    if ((s.obj === 'fire' || (s.obj === 'snake' && !G.killed.has(s.i))) && Math.abs(p.x - HAZ_X) < 13 && p.y > GY - 14) { hurt(s.obj); if (P.state === 'dead') return; }
     const rolling = !!ROLL_LOGS[s.obj];
     for (const lx of logPositions()) {
       if (Math.abs(p.x - lx) < 16 && p.y > GY - 15) {
@@ -658,8 +856,52 @@ function hazards() {
       G.colU[s.i] = true;
       if (collect(4, s.ux, TY - 50)) return;
     }
-    if (s.under === 'scorp' && Math.abs(p.x - G.scorpX) < 14 && p.y > TY - 14) die('scorpion');
+    if (s.under === 'scorp' && Math.abs(p.x - G.scorpX) < 14 && p.y > TY - 14) hurt('scorpion');
+    if (s.bat && P.state !== 'dead') {
+      const by = batY();
+      if (Math.abs(p.x - G.batX) < 11 && by > p.y - 36 && by < p.y + 2) hurt('bat');
+    }
   }
+}
+
+function batY() { return CEIL + 16 + (1 - Math.cos(G.t * .035)) * .5 * 40; }
+
+function updateCreatures() {
+  const s = cur();
+  // monkey throws coconuts at you while you're on the surface below it
+  if (s.monkey && P.level === 'top' && G.room < 0) {
+    G.monkeyT--;
+    const every = D === DIFFS.hard ? 100 : D === DIFFS.easy ? 210 : 150;
+    if (G.monkeyT <= 0 && P.state !== 'dead' && P.state !== 'sink') {
+      G.monkeyT = every; G.throwT = 14;
+      G.coconuts.push({ x: s.monkey, y: 86, vx: Math.max(-3, Math.min(3, (P.x - s.monkey) / 50)), vy: 0, landed: false, t: 0 });
+      SFX.toss();
+      hint('monkey', 'Look out! Monkeys up top throw coconuts. Keep moving!');
+    }
+  }
+  if (G.throwT > 0) G.throwT--;
+  for (const c of G.coconuts) {
+    if (!c.landed) {
+      c.vy += .12; c.x += c.vx; c.y += c.vy;
+      if (c.y >= GY - 4) {
+        c.y = GY - 4;
+        if (surfaceAt(c.x) !== 'ground' && surfaceAt(c.x) !== 'head') c.t = 99; // fell in a pit
+        c.landed = true; c.vx *= .5;
+      }
+    } else { c.t++; c.x += c.vx; c.vx *= .96; }
+  }
+  G.coconuts = G.coconuts.filter(c => c.t < 50);
+  // bats swoop back and forth through the tunnel
+  if (s.bat && P.level === 'under' && G.room < 0 && P.state !== 'dead') {
+    G.batX += G.batDir * 1.3;
+    const wx = wallX();
+    if (G.batX < 20 || G.batX > W - 20 || (wx != null && Math.abs(G.batX - wx) < 16)) G.batDir *= -1;
+    if (G.t % 90 === 0) SFX.bat();
+    hint('bat', 'Bats swoop low, then rise. Run under them while they fly high!');
+  }
+  // storms
+  if (s.weather === 'rain' && P.level === 'top' && G.room < 0 && Math.random() < 1 / 420) { G.flash = 10; SFX.thunder(); }
+  if (G.flash > 0) G.flash--;
 }
 
 function updateLife() {
@@ -692,8 +934,11 @@ function updateTitle() {
     const k = DIFF_ORDER.indexOf(settings.diff) + (I.rightP ? 1 : -1);
     settings.diff = DIFF_ORDER[(k + 3) % 3]; changed = true;
   }
-  if (I.upP || I.downP) { settings.map = settings.map === 'classic' ? 'random' : 'classic'; changed = true; }
-  if (changed) { D = DIFFS[settings.diff]; high = loadHigh(); G.top = loadTop(); saveSettings(); SFX.click(); }
+  if (I.upP || I.downP) {
+    const k = MAP_ORDER.indexOf(settings.map) + (I.downP ? 1 : -1);
+    settings.map = MAP_ORDER[(k + 3) % 3]; changed = true;
+  }
+  if (changed) { D = DIFFS[settings.diff]; high = loadHigh(); G.top = loadTop(); G.best = loadBest(); saveSettings(); SFX.click(); }
   if (I.jumpP || I.startP) newGame();
 }
 
@@ -714,14 +959,21 @@ function step() {
   }
 
   G.t++;
-  G.time--;
+  G.time--; G.elapsed++;
   if (G.time <= 0) { G.time = 0; endGame('over', 'Time ran out!'); return; }
   if (P.grabCD > 0) P.grabCD--;
   if (G.thudCD > 0) G.thudCD--;
+  if (P.inv > 0) P.inv--;
+  if (G.boots > 0) {
+    G.boots--;
+    if (G.boots === 0) addFloater(P.x, P.y - 50, 'BOOTS WORE OFF', '#ccc');
+    if (P.state === 'walk' && P.vx !== 0 && G.t % 3 === 0) G.parts.push({ x: P.x - P.face * 6, y: P.y - 3, vx: -P.face * .5, vy: -.6, c: '#e3c066', t: 12 });
+  }
 
   for (const l of G.rlogs) { l.x -= D.log; if (l.x < -20) l.x = W + 20; }
+  updateCreatures();
 
-  if (cur().under === 'scorp') {
+  if (cur().under === 'scorp' && G.room < 0) {
     if (P.level === 'under' && P.state !== 'dead' && P.state !== 'ladder') {
       const d = P.x - G.scorpX;
       if (Math.abs(d) > 1) { G.scorpDir = Math.sign(d); G.scorpX += G.scorpDir * D.scorp; }
@@ -1024,6 +1276,11 @@ function drawPlayer() {
   const p = P;
   if (p.hidden) return;
   if (p.state === 'dead' && Math.floor(p.deadT / 5) % 2 === 0) return;
+  if (p.inv > 0 && Math.floor(p.inv / 4) % 2 === 0) return;
+  if (G.shield && G.mode === 'play') {
+    ctx.globalAlpha = .25 + .1 * Math.sin(G.t / 6); ctx.strokeStyle = '#4dd2ff'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.ellipse(p.x, p.y - 17, 14, 21, 0, 0, Math.PI * 2); ctx.stroke(); ctx.globalAlpha = 1;
+  }
   ctx.save();
   if (p.state === 'sink') { ctx.beginPath(); ctx.rect(0, 0, W, GY + 1); ctx.clip(); }
   ctx.translate(Math.round(p.x), Math.round(p.y));
@@ -1112,9 +1369,18 @@ function drawHUD() {
   const shown = Math.min(G.lives, 6);
   for (let i = 0; i < shown; i++) drawHat(W - 14 - i * 18, 13);
   if (G.lives > 6) { ctx.fillStyle = '#fff'; ctx.textAlign = 'right'; ctx.fillText('x' + G.lives, W - 14 - 6 * 18 + 8, 12); }
-  if (G.hasPick) drawPick(456, 19, .7);
   if (muted) { ctx.fillStyle = '#aaa'; ctx.textAlign = 'left'; ctx.fillText('MUTE', 472, 12); }
   drawTreasureMap();
+  // items you're carrying, under the treasure map on the right
+  const items = [];
+  if (G.hasPick) items.push(x => drawPick(x - 2, 56, .7));
+  if (G.machete) items.push(x => drawMachete(x, 55, .8));
+  if (G.shield) items.push(x => drawShieldIcon(x, 55, .8));
+  if (G.boots > 0) items.push(x => { drawBoots(x + 2, 55, .9); rect('rgba(0,0,0,.5)', x - 9, 58, 18, 3); rect('#3d8fe0', x - 9, 58, 18 * G.boots / 1800, 3); });
+  if (items.length) {
+    rect('rgba(0,0,0,.4)', W - 16 - items.length * 26, 38, items.length * 26 + 8, 24);
+    items.forEach((f, k) => f(W - 24 - k * 26));
+  }
   if (G.banner) {
     ctx.globalAlpha = Math.min(1, G.banner.t / 30);
     rect('rgba(0,0,0,.7)', 0, 249, W, 28);
@@ -1126,7 +1392,7 @@ function drawHUD() {
 }
 
 function topLines() {
-  const L = [{ text: 'TOP 5  (' + D.name + ', ' + (settings.map === 'classic' ? 'CLASSIC' : 'RANDOM') + ')', color: '#d9b46a', h: 24 }];
+  const L = [{ text: 'TOP 5  (' + D.name + ', ' + MAP_SHORT[settings.map] + (settings.map === 'daily' ? ' ' + todayLabel() : '') + ')', color: '#d9b46a', h: 24 }];
   if (!G.top.length) L.push({ text: 'No scores yet', color: '#999' });
   G.top.forEach((e, i) => {
     const me = i === G.rank;
@@ -1152,8 +1418,163 @@ function panel(lines, y0, gap = 22) {
   }
 }
 
+function drawMonkey(x) {
+  const y = 86, arm = G.throwT > 0;
+  ctx.fillStyle = '#7a4a22';
+  ctx.beginPath(); ctx.ellipse(x, y, 7, 8, 0, 0, Math.PI * 2); ctx.fill();          // body
+  ctx.beginPath(); ctx.arc(x, y - 10, 6, 0, Math.PI * 2); ctx.fill();               // head
+  rect('#e8c49a', x - 4, y - 12, 8, 5);                                             // face
+  rect('#222', x - 3, y - 11, 2, 2); rect('#222', x + 1, y - 11, 2, 2);
+  ctx.strokeStyle = '#7a4a22'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(x - 6, y + 4); ctx.quadraticCurveTo(x - 16, y + 12 + Math.sin(G.t / 15) * 3, x - 12, y + 20); ctx.stroke(); // tail
+  ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(x + 5, y - 2); ctx.lineTo(arm ? x + 12 : x + 8, arm ? y - 14 : y - 12); ctx.stroke();  // arm up on the branch
+  ctx.beginPath(); ctx.moveTo(x - 5, y - 2); ctx.lineTo(x - 8, y - 12); ctx.stroke();
+}
+
+function drawCoconut(c) {
+  ctx.fillStyle = '#5a3a1e'; ctx.beginPath(); ctx.arc(c.x, c.y, 4, 0, Math.PI * 2); ctx.fill();
+  rect('#8a5a2b', c.x - 2, c.y - 2, 2, 2);
+}
+
+function drawBat() {
+  const flap = Math.floor(G.t / 5) % 2;
+  ctx.save(); ctx.translate(G.batX, batY()); ctx.scale(1.5, 1.5);
+  const x = 0, y = 0;
+  ctx.fillStyle = '#9a78c4';
+  ctx.beginPath(); ctx.ellipse(x, y, 4, 5, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath();
+  if (flap) { ctx.moveTo(x - 3, y); ctx.lineTo(x - 13, y - 7); ctx.lineTo(x - 9, y + 1); ctx.lineTo(x - 5, y + 3); ctx.moveTo(x + 3, y); ctx.lineTo(x + 13, y - 7); ctx.lineTo(x + 9, y + 1); ctx.lineTo(x + 5, y + 3); }
+  else { ctx.moveTo(x - 3, y); ctx.lineTo(x - 12, y + 6); ctx.lineTo(x - 7, y + 3); ctx.moveTo(x + 3, y); ctx.lineTo(x + 12, y + 6); ctx.lineTo(x + 7, y + 3); }
+  ctx.fill();
+  rect('#ff4d4d', x - 2, y - 2, 1, 1); rect('#ff4d4d', x + 1, y - 2, 1, 1);
+  ctx.restore();
+}
+
+function drawBoots(x, y, s = 1) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(s, s);
+  rect('#3d8fe0', -7, -12, 6, 9); rect('#3d8fe0', -7, -4, 10, 4); rect('#fff', -7, -6, 6, 1);
+  rect('#ffd54a', -9, -10, 2, 2); rect('#ffd54a', -10, -7, 3, 1);
+  ctx.restore();
+}
+function drawShieldIcon(x, y, s = 1) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(s, s);
+  ctx.fillStyle = '#4dd2ff';
+  ctx.beginPath(); ctx.moveTo(0, -14); ctx.lineTo(8, -11); ctx.lineTo(7, -4); ctx.lineTo(0, 1); ctx.lineTo(-7, -4); ctx.lineTo(-8, -11); ctx.closePath(); ctx.fill();
+  rect('#e8fbff', -1, -11, 2, 9);
+  ctx.restore();
+}
+function drawMachete(x, y, s = 1) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(s, s); ctx.rotate(-.6);
+  rect('#5a3a1e', -2, -2, 4, 7);
+  ctx.fillStyle = '#d8dee4'; ctx.beginPath(); ctx.moveTo(-2, -2); ctx.lineTo(-3, -16); ctx.quadraticCurveTo(2, -19, 3, -14); ctx.lineTo(2, -2); ctx.closePath(); ctx.fill();
+  ctx.restore();
+}
+function drawPowerUp(s) {
+  const y = GY - 14 + Math.sin(G.t / 12) * 3;
+  ctx.globalAlpha = .3 + .15 * Math.sin(G.t / 8); ctx.fillStyle = '#7dff8a';
+  ctx.beginPath(); ctx.arc(100, y - 6, 13, 0, Math.PI * 2); ctx.fill(); ctx.globalAlpha = 1;
+  if (s.power === 'boots') drawBoots(102, y + 2);
+  else if (s.power === 'shield') drawShieldIcon(100, y + 2);
+  else drawMachete(100, y + 2);
+}
+
+function drawCracked(x, opened) {
+  if (opened) {
+    ctx.fillStyle = '#0a0604';
+    ctx.beginPath(); ctx.moveTo(x - 13, TY); ctx.lineTo(x - 13, TY - 26); ctx.quadraticCurveTo(x, TY - 40, x + 13, TY - 26); ctx.lineTo(x + 13, TY); ctx.closePath(); ctx.fill();
+    if (Math.floor(G.t / 10) % 3 === 0) rect('#ffd54a', x - 2, TY - 14, 2, 2);
+    return;
+  }
+  rect('#cbbfa6', x - 15, TY - 34, 30, 34);
+  for (let y = TY - 33, row = 0; y < TY; y += 9, row++) {
+    for (let bx = x - 15 + (row % 2 ? 6 : 0) - 6; bx < x + 15; bx += 12) {
+      const x0 = Math.max(x - 14, bx), x1 = Math.min(x + 14, bx + 10);
+      if (x1 > x0) rect('#8e3a28', x0, y, x1 - x0, Math.min(7, TY - y));
+    }
+  }
+  ctx.strokeStyle = '#1a0d08'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(x - 4, TY - 33); ctx.lineTo(x + 1, TY - 24); ctx.lineTo(x - 3, TY - 16); ctx.lineTo(x + 4, TY - 8); ctx.lineTo(x + 1, TY);
+  ctx.moveTo(x + 1, TY - 24); ctx.lineTo(x + 9, TY - 20); ctx.stroke();
+}
+
+function drawRoom() {
+  const s = cur();
+  // stone chamber
+  rect('#2a1c14', 0, 0, W, H);
+  for (let y = 30, row = 0; y < TY; y += 16, row++) {
+    for (let x = (row % 2 ? -16 : 0); x < W; x += 32) rect(row % 3 ? '#3a281c' : '#36251a', x + 1, y + 1, 30, 14);
+  }
+  rect('#5a3a1e', 0, TY, W, H - TY); rect('#7a5230', 0, TY, W, 3);
+  // torches
+  for (const tx of [60, 580]) {
+    const g = ctx.createRadialGradient(tx, 230, 5, tx, 230, 120);
+    g.addColorStop(0, 'rgba(255,190,90,.35)'); g.addColorStop(1, 'rgba(255,190,90,0)');
+    ctx.fillStyle = g; ctx.fillRect(tx - 120, 110, 240, 250);
+    rect('#5a3a1e', tx - 2, 238, 4, 18);
+    const f = Math.sin(G.t / 4 + tx) * 2;
+    ctx.fillStyle = '#ff9a1f'; ctx.beginPath(); ctx.ellipse(tx, 230 + f * .3, 5, 9 + f, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#ffe34a'; ctx.beginPath(); ctx.ellipse(tx, 233, 2.5, 5, 0, 0, Math.PI * 2); ctx.fill();
+  }
+  // ledges for the high gems
+  for (const [gx, dy] of ROOM_GEMS) if (dy < 0) rect('#7a5230', gx - 14, TY + dy + 8, 28, 4);
+  // doorway back to the tunnel
+  ctx.fillStyle = '#0a0604';
+  ctx.beginPath(); ctx.moveTo(s.secret - 14, TY); ctx.lineTo(s.secret - 14, TY - 28); ctx.quadraticCurveTo(s.secret, TY - 44, s.secret + 14, TY - 28); ctx.lineTo(s.secret + 14, TY); ctx.closePath(); ctx.fill();
+  ctx.font = '10px "Courier New", monospace'; ctx.textAlign = 'center'; ctx.fillStyle = '#b9a07a'; ctx.fillText('▲ EXIT', s.secret, TY - 50);
+  // gems
+  const gems = G.roomGems[G.room] || [];
+  ROOM_GEMS.forEach(([gx, dy], k) => {
+    if (gems[k]) return;
+    const y = TY + dy - 8 + Math.sin(G.t / 15 + k) * 2;
+    ctx.fillStyle = GEM_COLS[k];
+    ctx.beginPath(); ctx.moveTo(gx, y - 8); ctx.lineTo(gx + 7, y - 2); ctx.lineTo(gx, y + 7); ctx.lineTo(gx - 7, y - 2); ctx.closePath(); ctx.fill();
+    rect('rgba(255,255,255,.7)', gx - 2, y - 5, 2, 3);
+  });
+  ctx.font = 'bold 16px "Courier New", monospace'; ctx.fillStyle = '#ffd54a'; ctx.fillText('SECRET ROOM', W / 2, 60);
+}
+
+function drawLighting(s) {
+  // night on the surface: dark except a glow around the explorer
+  if (s.weather === 'night') {
+    const px = P.level === 'top' ? P.x : 320, py = P.level === 'top' ? P.y - 20 : 140;
+    const g = ctx.createRadialGradient(px, py, 30, px, py, 190);
+    g.addColorStop(0, 'rgba(5,10,40,0)'); g.addColorStop(1, 'rgba(5,10,40,.78)');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, DIRT);
+    for (let k = 0; k < 8; k++) {
+      const a = .5 + .5 * Math.sin(G.t / 20 + k * 1.7);
+      if (a < .3) continue;
+      ctx.globalAlpha = a; rect('#d8ff6a', (k * 83 + Math.sin(G.t / 60 + k) * 30 + 640) % W, 110 + (k * 37) % 90, 2, 2); ctx.globalAlpha = 1;
+    }
+  }
+  // rain storm: streaks, darker sky, lightning
+  if (s.weather === 'rain') {
+    rect('rgba(20,30,60,.28)', 0, 0, W, DIRT);
+    ctx.strokeStyle = 'rgba(180,200,255,.45)'; ctx.lineWidth = 1; ctx.beginPath();
+    for (let k = 0; k < 70; k++) {
+      const x = (k * 97 + G.t * 3) % (W + 40) - 20, y = (k * 53 + G.t * 9) % (GY + 30);
+      ctx.moveTo(x, y); ctx.lineTo(x - 3, y + 9);
+    }
+    ctx.stroke();
+    if (G.flash > 0) rect('rgba(255,255,255,' + (G.flash / 22) + ')', 0, 0, W, DIRT);
+  }
+  // torch glow in the tunnels: dim everywhere but around you
+  if (P.level === 'under') {
+    const g = ctx.createRadialGradient(P.x, P.y - 18, 25, P.x, P.y - 18, 230);
+    g.addColorStop(0, 'rgba(255,170,60,.08)'); g.addColorStop(.35, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,.6)');
+    ctx.fillStyle = g; ctx.fillRect(0, CEIL, W, TY - CEIL);
+  } else rect('rgba(0,0,0,.25)', 0, CEIL, W, TY - CEIL);
+}
+
 function drawScene() {
   const s = cur();
+  if (G.room >= 0 && G.mode !== 'title') {
+    drawRoom();
+    for (const q of G.parts) { ctx.globalAlpha = Math.min(1, q.t / 20); rect(q.c, q.x, q.y, 3, 3); ctx.globalAlpha = 1; }
+    drawPlayer();
+    drawFloaters();
+    return;
+  }
   drawBackground(s);
   drawPit(s);
   drawFireflies(s);
@@ -1166,17 +1587,27 @@ function drawScene() {
       ctx.beginPath(); ctx.arc(TREASURE_X, GY - 10, 15, 0, Math.PI * 2); ctx.fill(); ctx.globalAlpha = 1;
       drawPick(TREASURE_X, GY - 1);
     }
+    if (s.secret) drawCracked(s.secret, G.opened.has(s.i));
     if (s.utreasure && !G.colU[s.i]) drawTreasureAt(s.ux, TY, 4);
     if (s.under === 'scorp') drawScorpion();
+    if (s.bat && P.level === 'under') drawBat();
+    if (s.power && !G.puGot[s.i]) drawPowerUp(s);
   }
   if (STAT_LOGS[s.obj]) for (const lx of STAT_LOGS[s.obj]) drawLog(lx, false);
   for (const l of G.rlogs) drawLog(l.x, true);
   if (s.obj === 'fire') drawFire(HAZ_X);
-  if (s.obj === 'snake') drawSnake(HAZ_X);
+  if (s.obj === 'snake' && !G.killed.has(s.i)) drawSnake(HAZ_X);
   if (s.obj === 'treasure' && !G.col[s.i] && G.mode !== 'title') drawTreasureAt(TREASURE_X, GY, s.tkind);
   if (s.vine) drawVine();
+  if (s.monkey) drawMonkey(s.monkey);
+  for (const c of G.coconuts) drawCoconut(c);
   drawLeaves();
   if (G.mode !== 'title') drawPlayer();
+  drawLighting(s);
+  drawFloaters();
+}
+
+function drawFloaters() {
   for (const f of G.floaters) {
     ctx.globalAlpha = Math.min(1, f.t / 25);
     ctx.font = 'bold 13px "Courier New", monospace'; ctx.textAlign = 'center'; ctx.fillStyle = f.color;
@@ -1187,22 +1618,23 @@ function drawScene() {
 
 function drawTitle() {
   const blink = Math.floor(G.t / 30) % 2;
-  const ctrl = isTouch ? 'Arrow pad: run & climb   JUMP: jump   ⛶ full screen' : 'Arrows/WASD move  SPACE jump  P pause  M mute  F full screen';
-  const best = G.top.length ? 'BEST: ' + G.top[0].n + '  ' + G.top[0].s : '';
+  const ctrl = isTouch ? 'Arrow pad: run & climb   JUMP: jump' : 'Arrows/WASD move  SPACE jump  P pause  F full screen';
+  const ctrl2 = isTouch ? '⛶ full screen  •  ♪ music  •  II pause' : 'M mute  N music  •  Controller: stick/D-pad + A';
+  const best = (G.top.length ? 'BEST: ' + G.top[0].n + '  ' + G.top[0].s : '') + (G.best ? '    FASTEST: ' + fmtTime(G.best) : '');
+  const mapName = MAP_NAMES[settings.map] + (settings.map === 'daily' ? ' (' + todayLabel() + ')' : '');
   panel([
     { text: 'CANOPY QUEST', font: 'bold 34px "Courier New", monospace', color: '#ffd54a', h: 44 },
-    { text: 'Find every treasure before the clock runs out,' },
-    { text: 'on the jungle floor and in the tunnels below.' },
-    { text: 'Swing on vines, hop crocs (mouths shut!), and dodge' },
-    { text: 'fire, snakes, scorpions and logs. Extra life every 10,000.' },
-    { text: 'A hidden pickaxe smashes the brick walls in the tunnels.', color: '#ffb27a' },
+    { text: 'Find every treasure before the clock runs out, on the' },
+    { text: 'jungle floor and in the tunnels below. Watch out for' },
+    { text: 'crocs, monkeys, bats and scorpions. Extra life every 10,000.' },
+    { text: 'Find the pickaxe to smash walls and open secret rooms!', color: '#ffb27a' },
     { text: '', h: 10 },
     { text: '◀  DIFFICULTY: ' + D.name + '  ▶', font: 'bold 15px "Courier New", monospace', color: '#8ef0ff' },
-    { text: '▲  MAP: ' + MAP_NAMES[settings.map] + '  ▼', font: 'bold 15px "Courier New", monospace', color: '#8ef0ff' },
-    { text: D.lives + ' lives  •  ' + D.mins + ':00 clock', color: '#b9e6a0' },
+    { text: '▲  MAP: ' + mapName + '  ▼', font: 'bold 15px "Courier New", monospace', color: '#8ef0ff' },
+    { text: D.lives + ' lives  •  ' + D.mins + ':00 clock' + (settings.map === 'daily' ? '  •  same map for everyone today' : ''), color: '#b9e6a0' },
     { text: '', h: 10 },
     { text: ctrl, color: '#ccc' },
-    { text: 'Game controller: stick/D-pad + A  •  Start = pause', color: '#ccc' },
+    { text: ctrl2, color: '#ccc' },
     { text: blink ? (isTouch ? 'PRESS JUMP TO START' : 'PRESS SPACE TO START') : '', font: 'bold 16px "Courier New", monospace', color: '#fff' },
     { text: best, color: '#ffd54a' }
   ], 8, 24);
@@ -1236,16 +1668,20 @@ function draw() {
     drawHUD();
     if (G.paused) panel([
       { text: 'PAUSED', font: 'bold 28px "Courier New", monospace', color: '#ffd54a', h: 36 },
+      { text: 'Run time so far: ' + fmtTime(G.elapsed) + (G.best ? '   (fastest clear ' + fmtTime(G.best) + ')' : ''), color: '#8ef0ff' },
       { text: 'P / Start / II: keep exploring' },
       { text: isTouch ? 'Tap the game screen to quit to the title' : 'Q / View button: quit to the title', color: '#ff9a8a' }
-    ], 130);
+    ], 120);
     if (G.mode === 'initials') drawInitials();
     if (G.mode === 'over' || G.mode === 'win') {
       panel([
         { text: G.mode === 'win' ? 'ALL TREASURE FOUND!' : 'GAME OVER', font: 'bold 28px "Courier New", monospace', color: G.mode === 'win' ? '#ffd54a' : '#ff6b5b', h: 34 },
         { text: G.msg, h: 20 },
-        { text: 'Final score: ' + G.score + '    Treasures: ' + G.got + ' / ' + TOTAL_T, color: '#8ef0ff', h: 26 }
-      ].concat(topLines(), [{ text: G.overT > 60 ? 'Press SPACE / A / tap to continue' : '', h: 30 }]), 60);
+        { text: 'Final score: ' + G.score + '    Treasures: ' + G.got + ' / ' + TOTAL_T, color: '#8ef0ff', h: 22 },
+        G.mode === 'win'
+          ? { text: 'Clear time: ' + fmtTime(G.elapsed) + (G.newBest ? '   NEW FASTEST!' : '   (fastest ' + fmtTime(G.best) + ')'), color: G.newBest ? '#7dff8a' : '#ccc', h: 22 }
+          : { text: '', h: 4 }
+      ].concat(topLines(), [{ text: G.overT > 60 ? 'Press SPACE / A / tap to continue' : '', h: 30 }]), 50);
     }
   }
   if (isTouch && innerHeight > innerWidth) {
