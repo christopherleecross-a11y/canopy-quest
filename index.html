@@ -14,7 +14,8 @@
   .btn.on { background: rgba(255,213,74,.5); }
   #bUp { grid-column: 2; grid-row: 1; } #bLeft { grid-column: 1; grid-row: 2; } #bDown { grid-column: 2; grid-row: 2; } #bRight { grid-column: 3; grid-row: 2; }
   #bJump { width: 110px; height: 110px; border-radius: 50%; font-size: 20px; font-weight: bold; pointer-events: auto; }
-  #bPause { position: fixed; top: 40px; right: 10px; width: 44px; height: 44px; font-size: 18px; pointer-events: auto; display: none; }
+  #bPause, #bFull { position: fixed; top: 40px; right: 10px; width: 44px; height: 44px; font-size: 18px; pointer-events: auto; display: none; }
+  #bFull { right: 62px; font-size: 22px; }
 </style>
 </head>
 <body>
@@ -29,6 +30,7 @@
   <div class="btn" id="bJump" data-k="jump">JUMP</div>
 </div>
 <div class="btn" id="bPause">II</div>
+<div class="btn" id="bFull">⛶</div>
 
 <script>
 'use strict';
@@ -77,7 +79,19 @@ try {
 } catch (e) { }
 function saveSettings() { try { localStorage.setItem('canopyQuestSettings', JSON.stringify(settings)); } catch (e) { } }
 function highKey() { return 'canopyQuestHigh_' + settings.diff + '_' + settings.map; }
-function loadHigh() { try { return parseInt(localStorage.getItem(highKey()) || '0', 10) || 0; } catch (e) { return 0; } }
+function topKey() { return 'canopyQuestTop_' + settings.diff + '_' + settings.map; }
+// top-5 table per difficulty + map; carries over a single high score saved by the older version
+function loadTop() {
+  let t = [];
+  try { t = JSON.parse(localStorage.getItem(topKey()) || '[]'); } catch (e) { t = []; }
+  if (!Array.isArray(t)) t = [];
+  if (!t.length) {
+    try { const old = parseInt(localStorage.getItem(highKey()) || '0', 10) || 0; if (old) t = [{ n: '---', s: old }]; } catch (e) { }
+  }
+  return t.filter(e => e && typeof e.s === 'number').slice(0, 5);
+}
+function saveTop(t) { try { localStorage.setItem(topKey(), JSON.stringify(t)); } catch (e) { } }
+function loadHigh() { const t = loadTop(); return t.length ? t[0].s : 0; }
 let D = DIFFS[settings.diff];
 
 // ---------- jungle map ----------
@@ -125,6 +139,11 @@ function buildMap(seed) {
       if (s.uRoll < .2) { s.utreasure = true; s.ux = s.uSide; }
     }
   }
+  // one pickaxe per jungle, lying on a quiet surface screen
+  const pr = mulberry((seed * 7 + 3) >>> 0);
+  let cand = list.filter(s => s.i >= 6 && (s.pit === 'none' || s.pit === 'shift') && s.obj === 'none');
+  if (!cand.length) cand = list.filter(s => s.i >= 6 && s.pit === 'none' && s.obj !== 'treasure');
+  if (cand.length) { const s = cand[Math.floor(pr() * cand.length)]; s.obj = 'none'; s.pick = true; }
   return list;
 }
 function countTreasure(list) { return list.reduce((n, s) => n + (s.obj === 'treasure' ? 1 : 0) + (s.utreasure ? 1 : 0), 0); }
@@ -195,6 +214,9 @@ const SFX = {
   insect: () => { for (let i = 0; i < 6; i++) tone(4300, .04, 'square', .005, 0, i * .05); },
   drip: () => tone(1500, .12, 'sine', .035, -900),
   click: () => tone(880, .04, 'square', .04),
+  smash: () => { noise(.4, 1200, .14, 'lowpass', 200); tone(95, .22, 'square', .08, -40); },
+  pick: () => [440, 660, 880, 1320].forEach((f, i) => tone(f, .1, 'triangle', .07, 0, i * .08)),
+  tip: () => { tone(988, .06, 'sine', .04); tone(1319, .08, 'sine', .04, 0, .07); },
   start: () => [392, 523, 659, 784].forEach((f, i) => tone(f, .14, 'triangle', .07, 0, i * .1)),
   win: () => [523, 659, 784, 1047, 784, 1047, 1319].forEach((f, i) => tone(f, .16, 'square', .06, 0, i * .12)),
   over: () => [392, 330, 262, 196].forEach((f, i) => tone(f, .25, 'triangle', .08, 0, i * .2))
@@ -208,11 +230,26 @@ function updateAmbience() {
 // ---------- input ----------
 const K = {};
 const T = { left: false, right: false, up: false, down: false, jump: false };
-let pendingStart = false, pendingPause = false, typed = '';
+let pendingStart = false, pendingPause = false, pendingQuit = false, typed = '';
+function toggleFS() {
+  try {
+    const d = document;
+    if (!(d.fullscreenElement || d.webkitFullscreenElement)) {
+      const e = d.documentElement; (e.requestFullscreen || e.webkitRequestFullscreen).call(e);
+    } else (d.exitFullscreen || d.webkitExitFullscreen).call(d);
+  } catch (e) { }
+}
 addEventListener('keydown', e => {
   if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Space'].includes(e.code)) e.preventDefault();
   K[e.code] = true; ac();
+  if (G.mode === 'initials') {
+    // type initials straight from the keyboard
+    if (e.key && /^[a-z]$/i.test(e.key) && !e.repeat) typeInitial(e.key.toUpperCase());
+    else if (e.code === 'Backspace') G.iniPos = Math.max(0, G.iniPos - 1);
+    return;
+  }
   if (e.code === 'KeyM' && !e.repeat) setMuted(!muted);
+  if (e.code === 'KeyF' && !e.repeat) toggleFS();
   if (e.key && e.key.length === 1) {
     typed = (typed + e.key.toLowerCase()).slice(-12);
     if (typed.endsWith('jungle')) { typed = ''; cheat(); }
@@ -235,8 +272,14 @@ document.querySelectorAll('[data-k]').forEach(el => {
   el.addEventListener('pointercancel', off);
   el.addEventListener('pointerleave', off);
 });
+if (isTouch && (document.fullscreenEnabled || document.webkitFullscreenEnabled)) document.getElementById('bFull').style.display = 'flex';
 document.getElementById('bPause').addEventListener('pointerdown', e => { e.preventDefault(); if (G.mode === 'play') pendingPause = true; });
-cv.addEventListener('pointerdown', () => { ac(); if (G.mode !== 'play') pendingStart = true; });
+document.getElementById('bFull').addEventListener('pointerdown', e => { e.preventDefault(); toggleFS(); });
+cv.addEventListener('pointerdown', () => {
+  ac();
+  if (G.mode === 'play') { if (G.paused) pendingQuit = true; }
+  else pendingStart = true;
+});
 
 let I = {}, prevI = {};
 function readInput() {
@@ -252,6 +295,7 @@ function readInput() {
     if (ay > .5 || b(13)) gp.down = 1;
     if (b(0) || b(1)) gp.jump = 1;
     if (b(9)) gp.start = 1;
+    if (b(8)) gp.back = 1;
   }
   const c = {
     left: !!(K.ArrowLeft || K.KeyA || T.left || gp.left),
@@ -259,7 +303,9 @@ function readInput() {
     up: !!(K.ArrowUp || K.KeyW || T.up || gp.up),
     down: !!(K.ArrowDown || K.KeyS || T.down || gp.down),
     jump: !!(K.Space || K.KeyJ || K.KeyZ || T.jump || gp.jump),
-    start: !!(K.Enter || K.KeyP || K.Escape || gp.start)
+    start: !!(K.Enter || K.KeyP || K.Escape || gp.start),
+    quit: !!(K.KeyQ || gp.back),
+    confirm: !!(K.Space || K.Enter || T.jump || gp.jump || gp.start)
   };
   I = Object.assign({}, c, {
     jumpP: c.jump && !prevI.jump,
@@ -267,17 +313,23 @@ function readInput() {
     upP: c.up && !prevI.up,
     leftP: c.left && !prevI.left,
     rightP: c.right && !prevI.right,
-    startP: (c.start && !prevI.start) || pendingStart || pendingPause
+    startP: (c.start && !prevI.start) || pendingStart || pendingPause,
+    quitP: (c.quit && !prevI.quit) || pendingQuit,
+    confirmP: (c.confirm && !prevI.confirm) || pendingStart
   });
-  pendingStart = false; pendingPause = false;
+  pendingStart = false; pendingPause = false; pendingQuit = false;
   prevI = c;
 }
 
 // ---------- game state ----------
 const G = { mode: 'title', t: 0, screen: 0, rlogs: [], scorpX: 420, scorpDir: -1, floaters: [], paused: false, overT: 0, thudCD: 0, msg: '',
-  leaves: [], bird: null, lastSwing: 0, score: 0, lives: 0, got: 0, col: [], colU: [] };
+  leaves: [], bird: null, lastSwing: 0, score: 0, lives: 0, got: 0, col: [], colU: [],
+  hasPick: false, broken: new Set(), parts: [], hinted: new Set(), banner: null,
+  top: [], rank: -1, endMode: 'over', ini: [0, 0, 0], iniPos: 0 };
+const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
 const P = { x: 40, y: GY, vx: 0, jvx: 0, vy: 0, state: 'walk', level: 'top', face: 1, anim: 0, stumble: 0, slow: false, grabCD: 0, deadT: 0, sinkT: 0, hidden: false, cause: '' };
 let high = loadHigh();
+G.top = loadTop();
 
 function cur() { return screens[G.screen]; }
 function hasLadder() { const p = cur().pit; return p === 'hole1' || p === 'hole3'; }
@@ -294,6 +346,7 @@ function newGame() {
   G.mode = 'play'; G.score = 2000; G.lives = D.lives; G.time = D.mins * 3600; G.t = 0; G.paused = false;
   G.col = new Array(NUM).fill(false); G.colU = new Array(NUM).fill(false); G.got = 0; G.floaters = []; G.nextLife = 10000;
   G.leaves = []; G.bird = null;
+  G.hasPick = false; G.broken = new Set(); G.parts = []; G.hinted = new Set(); G.banner = null; G.rank = -1;
   Object.assign(P, { x: 40, y: GY, vx: 0, jvx: 0, vy: 0, state: 'walk', level: 'top', face: 1, anim: 0, stumble: 0, grabCD: 0, hidden: false });
   enterScreen(0);
   SFX.start();
@@ -304,13 +357,76 @@ function enterScreen(i) {
   const s = cur();
   G.rlogs = (ROLL_LOGS[s.obj] || []).map(x => ({ x }));
   G.scorpX = P.x < 320 ? 520 : 120;
-  G.leaves = [];
+  G.leaves = []; G.parts = [];
 }
 
 function endGame(mode, msg) {
-  G.mode = mode; G.msg = msg; G.overT = 0;
-  if (G.score > high) { high = G.score; try { localStorage.setItem(highKey(), String(high)); } catch (e) { } }
+  G.endMode = mode; G.msg = msg; G.overT = 0; G.rank = -1;
+  G.top = loadTop();
+  const qualifies = G.score > 0 && (G.top.length < 5 || G.score > G.top[G.top.length - 1].s);
+  if (qualifies) { G.mode = 'initials'; G.ini = (G.lastIni || [0, 0, 0]).slice(); G.iniPos = 0; }
+  else G.mode = mode;
   if (mode === 'win') SFX.win(); else SFX.over();
+}
+
+// ---------- initials for the top-5 table ----------
+function typeInitial(ch) {
+  G.ini[G.iniPos] = LETTERS.indexOf(ch);
+  SFX.click();
+  if (G.iniPos < 2) G.iniPos++; else saveInitials();
+}
+function saveInitials() {
+  const name = G.ini.map(i => LETTERS[i]).join('');
+  G.lastIni = G.ini.slice();
+  const entry = { n: name, s: G.score };
+  G.top.push(entry);
+  G.top.sort((a, b) => b.s - a.s);
+  G.top = G.top.slice(0, 5);
+  G.rank = G.top.indexOf(entry);
+  saveTop(G.top);
+  high = G.top[0].s;
+  G.mode = G.endMode; G.overT = 0;
+  SFX.life();
+}
+function updateInitials() {
+  G.t++;
+  if (I.upP) { G.ini[G.iniPos] = (G.ini[G.iniPos] + 1) % 26; SFX.click(); }
+  if (I.downP) { G.ini[G.iniPos] = (G.ini[G.iniPos] + 25) % 26; SFX.click(); }
+  if (I.leftP && G.iniPos > 0) { G.iniPos--; SFX.click(); }
+  if (I.rightP && G.iniPos < 2) { G.iniPos++; SFX.click(); }
+  if (I.confirmP) { if (G.iniPos < 2) { G.iniPos++; SFX.click(); } else saveInitials(); }
+}
+
+// ---------- tips banner ----------
+function showBanner(text, t = 300) { G.banner = { text, t }; SFX.tip(); }
+function hint(id, text) {
+  if (D === DIFFS.hard || G.hinted.has(id) || (G.banner && G.banner.t > 0)) return;
+  G.hinted.add(id);
+  showBanner(text);
+}
+function checkHints() {
+  const s = cur();
+  if (P.state === 'dead' || P.state === 'sink') return;
+  if (P.level === 'top') {
+    if (s.vine) hint('vine', 'Jump up to grab the vine. Press JUMP again to let go.');
+    else if (s.pit === 'croc') hint('croc', 'Hop across the croc heads, but only while their mouths are shut!');
+    else if (s.pit === 'shift') hint('shift', 'This tar pit opens and closes. Wait for it to shrink, then run!');
+    else if (hasLadder()) hint('ladder', 'Hold DOWN at the middle hole to climb down the ladder.');
+    else if (ROLL_LOGS[s.obj]) hint('logs', 'Jump over rolling logs. Bumping them costs points.');
+  } else if (P.state !== 'ladder') {
+    hint('tunnel', 'Each tunnel screen skips 3 areas. Climb a ladder to get back up.');
+  }
+}
+
+// ---------- pickaxe & walls ----------
+function smashWall(wx) {
+  G.broken.add(G.screen);
+  for (let k = 0; k < 26; k++) {
+    G.parts.push({ x: wx + Math.random() * 24 - 12, y: CEIL + 8 + Math.random() * 60, vx: (Math.random() * 2 - 1) * 2.6, vy: -Math.random() * 3, c: Math.random() < .5 ? '#a3402c' : '#6e2a1c', t: 60 + Math.random() * 30 });
+  }
+  SFX.smash();
+  addFloater(wx, CEIL + 16, 'CRASH!  +100', '#ffb27a');
+  addScore(100);
 }
 
 function addFloater(x, y, text, color = '#ffd54a') { G.floaters.push({ x, y, text, color, t: 80 }); }
@@ -363,13 +479,18 @@ function logPositions() {
 
 function wallX() {
   if (P.level !== 'under') return null;
+  if (G.broken.has(G.screen)) return null;
   const u = cur().under;
   return u === 'wallL' ? 90 : u === 'wallR' ? 550 : null;
 }
 function wallClamp() {
   const wx = wallX(); if (wx == null) return;
   const half = 17;
-  if (Math.abs(P.x - wx) < half) { P.x = P.x < wx ? wx - half : wx + half; if (P.state === 'air') P.jvx = 0; }
+  if (Math.abs(P.x - wx) < half) {
+    if (G.hasPick) { smashWall(wx); return; }
+    P.x = P.x < wx ? wx - half : wx + half; if (P.state === 'air') P.jvx = 0;
+    if (!G.hinted.has('wall')) { G.hinted.add('wall'); showBanner('Solid brick! A pickaxe is hidden somewhere in the jungle.'); }
+  }
 }
 function edges() {
   const step = P.level === 'top' ? 1 : 3; // tunnels skip 3 areas
@@ -516,6 +637,12 @@ function hazards() {
       G.col[s.i] = true;
       if (collect(s.tkind, TREASURE_X, GY - 50)) return;
     }
+    if (s.pick && !G.hasPick && Math.abs(p.x - TREASURE_X) < 16 && p.y > GY - 34) {
+      G.hasPick = true;
+      SFX.pick();
+      addFloater(TREASURE_X, GY - 50, 'PICKAXE!', '#ffffff');
+      showBanner('You found the PICKAXE! Walk into any brick wall to smash it.', 360);
+    }
     if ((s.obj === 'fire' || s.obj === 'snake') && Math.abs(p.x - HAZ_X) < 13 && p.y > GY - 14) { die(s.obj); return; }
     const rolling = !!ROLL_LOGS[s.obj];
     for (const lx of logPositions()) {
@@ -566,7 +693,7 @@ function updateTitle() {
     settings.diff = DIFF_ORDER[(k + 3) % 3]; changed = true;
   }
   if (I.upP || I.downP) { settings.map = settings.map === 'classic' ? 'random' : 'classic'; changed = true; }
-  if (changed) { D = DIFFS[settings.diff]; high = loadHigh(); saveSettings(); SFX.click(); }
+  if (changed) { D = DIFFS[settings.diff]; high = loadHigh(); G.top = loadTop(); saveSettings(); SFX.click(); }
   if (I.jumpP || I.startP) newGame();
 }
 
@@ -574,13 +701,17 @@ function step() {
   readInput();
   updateAmbience();
   if (G.mode === 'title') { updateTitle(); return; }
+  if (G.mode === 'initials') { updateInitials(); return; }
   if (G.mode === 'over' || G.mode === 'win') {
     G.t++; G.overT++;
-    if (G.overT > 60 && (I.jumpP || I.startP)) G.mode = 'title';
+    if (G.overT > 60 && (I.jumpP || I.startP)) { G.mode = 'title'; G.top = loadTop(); }
     return;
   }
   if (I.startP) G.paused = !G.paused;
-  if (G.paused) return;
+  if (G.paused) {
+    if (I.quitP) { G.paused = false; G.mode = 'title'; G.top = loadTop(); high = loadHigh(); }
+    return;
+  }
 
   G.t++;
   G.time--;
@@ -610,6 +741,10 @@ function step() {
   hazards();
   if (G.mode !== 'play') return;
   updateLife();
+  checkHints();
+  if (G.banner) { G.banner.t--; if (G.banner.t <= 0) G.banner = null; }
+  for (const q of G.parts) { q.x += q.vx; q.vy += .2; q.y += q.vy; if (q.y > TY - 2) { q.y = TY - 2; q.vy *= -.3; q.vx *= .7; } q.t--; }
+  G.parts = G.parts.filter(q => q.t > 0);
 
   for (const f of G.floaters) { f.t--; f.y -= .4; }
   G.floaters = G.floaters.filter(f => f.t > 0);
@@ -821,6 +956,17 @@ function drawTreasureAt(x, y, k) {
   if (Math.floor(G.t / 8) % 4 === 0) { rect('#fff', x + 9, y - 20, 2, 6); rect('#fff', x + 7, y - 18, 6, 2); }
 }
 
+function drawPick(x, y, s = 1) {
+  ctx.save(); ctx.translate(x, y); ctx.scale(s, s);
+  ctx.strokeStyle = '#8a5a2b'; ctx.lineWidth = 3; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(-7, 0); ctx.lineTo(6, -15); ctx.stroke();
+  ctx.strokeStyle = '#b8c0c8'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(-3, -19); ctx.quadraticCurveTo(6, -18, 12, -10); ctx.stroke();
+  ctx.strokeStyle = '#eef2f5'; ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.moveTo(-2, -20); ctx.quadraticCurveTo(6, -19.5, 11, -12); ctx.stroke();
+  ctx.restore();
+}
+
 function drawScorpion() {
   const x = G.scorpX, y = TY, d = G.scorpDir;
   ctx.save(); ctx.translate(Math.round(x), y); ctx.scale(d, 1);
@@ -840,13 +986,27 @@ function drawScorpion() {
 }
 
 function drawWall(wx) {
-  for (let y = CEIL + 4, row = 0; y < TY; y += 8, row++) {
+  // mortar first, then bricks laid on top with a 2px mortar joint around each one
+  rect('#cbbfa6', wx - 13, CEIL + 3, 26, TY - CEIL - 3);
+  for (let y = CEIL + 4, row = 0; y < TY - 1; y += 9, row++) {
     for (let x = wx - 12 + (row % 2 ? 6 : 0) - 6; x < wx + 12; x += 12) {
-      const x0 = Math.max(wx - 12, x), x1 = Math.min(wx + 12, x + 11);
-      if (x1 > x0) rect('#a3402c', x0, y, x1 - x0, 7);
+      const x0 = Math.max(wx - 12, x), x1 = Math.min(wx + 12, x + 10);
+      const h = Math.min(7, TY - 1 - y);
+      if (x1 > x0 && h > 0) {
+        rect('#a3402c', x0, y, x1 - x0, h);
+        rect('#bf5a3e', x0, y, x1 - x0, 1);       // lit top edge
+        rect('#7e2f20', x0, y + h - 1, x1 - x0, 1); // shaded bottom edge
+      }
     }
   }
-  rect('#6e2a1c', wx - 12, CEIL + 4, 24, 1);
+  rect('#9c917c', wx - 13, CEIL + 3, 26, 1);
+}
+
+function drawRubble(wx) {
+  ctx.fillStyle = '#a3402c';
+  const bits = [[-12, 6, 7], [-4, 9, 5], [5, 7, 6], [10, 5, 4], [-8, 4, 3], [1, 4, 4]];
+  for (const [dx, w, h] of bits) ctx.fillRect(wx + dx, TY - h, w, h);
+  rect('#cbbfa6', wx - 6, TY - 2, 3, 2); rect('#cbbfa6', wx + 3, TY - 3, 2, 3);
 }
 
 function drawVine() {
@@ -929,6 +1089,7 @@ function drawTreasureMap() {
     rect('rgba(255,255,255,.12)', x, y0, cw - 1, 7);
     if (s.obj === 'treasure' && !G.col[s.i]) rect('#ffd54a', x + 1, y0 + 1, cw - 3, 2);
     if (s.utreasure && !G.colU[s.i]) rect('#5fe8ff', x + 1, y0 + 4, cw - 3, 2);
+    if (s.pick && !G.hasPick) { rect('#ffffff', x + 3, y0 + 1, 2, 5); }
   }
   ctx.strokeStyle = (Math.floor(G.t / 20) % 2) ? '#fff' : '#ffd54a'; ctx.lineWidth = 1;
   ctx.strokeRect(x0 + G.screen * cw - .5, y0 - 1.5, cw, 10);
@@ -951,8 +1112,27 @@ function drawHUD() {
   const shown = Math.min(G.lives, 6);
   for (let i = 0; i < shown; i++) drawHat(W - 14 - i * 18, 13);
   if (G.lives > 6) { ctx.fillStyle = '#fff'; ctx.textAlign = 'right'; ctx.fillText('x' + G.lives, W - 14 - 6 * 18 + 8, 12); }
-  if (muted) { ctx.fillStyle = '#aaa'; ctx.textAlign = 'left'; ctx.fillText('MUTED', 470, 12); }
+  if (G.hasPick) drawPick(456, 19, .7);
+  if (muted) { ctx.fillStyle = '#aaa'; ctx.textAlign = 'left'; ctx.fillText('MUTE', 472, 12); }
   drawTreasureMap();
+  if (G.banner) {
+    ctx.globalAlpha = Math.min(1, G.banner.t / 30);
+    rect('rgba(0,0,0,.7)', 0, 249, W, 28);
+    rect('#d9b46a', 0, 249, W, 1); rect('#d9b46a', 0, 276, W, 1);
+    ctx.font = 'bold 13px "Courier New", monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#fff'; ctx.fillText(G.banner.text, W / 2, 263);
+    ctx.globalAlpha = 1;
+  }
+}
+
+function topLines() {
+  const L = [{ text: 'TOP 5  (' + D.name + ', ' + (settings.map === 'classic' ? 'CLASSIC' : 'RANDOM') + ')', color: '#d9b46a', h: 24 }];
+  if (!G.top.length) L.push({ text: 'No scores yet', color: '#999' });
+  G.top.forEach((e, i) => {
+    const me = i === G.rank;
+    L.push({ text: (i + 1) + '.  ' + e.n + '   ' + String(e.s).padStart(6, ' '), color: me ? '#ffd54a' : '#ddd', font: (me ? 'bold ' : '') + '14px "Courier New", monospace', h: 19 });
+  });
+  return L;
 }
 
 function panel(lines, y0, gap = 22) {
@@ -978,8 +1158,14 @@ function drawScene() {
   drawPit(s);
   drawFireflies(s);
   const wx = s.under === 'wallL' ? 90 : s.under === 'wallR' ? 550 : null;
-  if (wx != null) drawWall(wx);
+  if (wx != null) { if (G.broken.has(s.i) && G.mode !== 'title') drawRubble(wx); else drawWall(wx); }
+  for (const q of G.parts) { ctx.globalAlpha = Math.min(1, q.t / 20); rect(q.c, q.x, q.y, 3, 3); ctx.globalAlpha = 1; }
   if (G.mode !== 'title') {
+    if (s.pick && !G.hasPick) {
+      ctx.globalAlpha = .25 + .15 * Math.sin(G.t / 10); ctx.fillStyle = '#ffffff';
+      ctx.beginPath(); ctx.arc(TREASURE_X, GY - 10, 15, 0, Math.PI * 2); ctx.fill(); ctx.globalAlpha = 1;
+      drawPick(TREASURE_X, GY - 1);
+    }
     if (s.utreasure && !G.colU[s.i]) drawTreasureAt(s.ux, TY, 4);
     if (s.under === 'scorp') drawScorpion();
   }
@@ -1001,13 +1187,15 @@ function drawScene() {
 
 function drawTitle() {
   const blink = Math.floor(G.t / 30) % 2;
-  const ctrl = isTouch ? 'Arrow pad: run & climb   JUMP: jump' : 'Arrows/WASD run & climb  SPACE jump  P pause  M mute';
+  const ctrl = isTouch ? 'Arrow pad: run & climb   JUMP: jump   ⛶ full screen' : 'Arrows/WASD move  SPACE jump  P pause  M mute  F full screen';
+  const best = G.top.length ? 'BEST: ' + G.top[0].n + '  ' + G.top[0].s : '';
   panel([
     { text: 'CANOPY QUEST', font: 'bold 34px "Courier New", monospace', color: '#ffd54a', h: 44 },
     { text: 'Find every treasure before the clock runs out,' },
     { text: 'on the jungle floor and in the tunnels below.' },
     { text: 'Swing on vines, hop crocs (mouths shut!), and dodge' },
     { text: 'fire, snakes, scorpions and logs. Extra life every 10,000.' },
+    { text: 'A hidden pickaxe smashes the brick walls in the tunnels.', color: '#ffb27a' },
     { text: '', h: 10 },
     { text: '◀  DIFFICULTY: ' + D.name + '  ▶', font: 'bold 15px "Courier New", monospace', color: '#8ef0ff' },
     { text: '▲  MAP: ' + MAP_NAMES[settings.map] + '  ▼', font: 'bold 15px "Courier New", monospace', color: '#8ef0ff' },
@@ -1016,25 +1204,55 @@ function drawTitle() {
     { text: ctrl, color: '#ccc' },
     { text: 'Game controller: stick/D-pad + A  •  Start = pause', color: '#ccc' },
     { text: blink ? (isTouch ? 'PRESS JUMP TO START' : 'PRESS SPACE TO START') : '', font: 'bold 16px "Courier New", monospace', color: '#fff' },
-    { text: high ? 'HIGH SCORE (' + D.name + ', ' + (settings.map === 'classic' ? 'CLASSIC' : 'RANDOM') + ')  ' + high : '', color: '#ffd54a' }
-  ], 14, 25);
+    { text: best, color: '#ffd54a' }
+  ], 8, 24);
+}
+
+function drawInitials() {
+  const blink = Math.floor(G.t / 15) % 2;
+  rect('rgba(5,20,10,.9)', 120, 90, 400, 220);
+  ctx.strokeStyle = '#d9b46a'; ctx.lineWidth = 2; ctx.strokeRect(120, 90, 400, 220);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.font = 'bold 26px "Courier New", monospace'; ctx.fillStyle = '#ffd54a'; ctx.fillText('NEW HIGH SCORE!', W / 2, 120);
+  ctx.font = 'bold 18px "Courier New", monospace'; ctx.fillStyle = '#fff'; ctx.fillText(String(G.score), W / 2, 150);
+  ctx.font = '14px "Courier New", monospace'; ctx.fillStyle = '#ccc'; ctx.fillText('Enter your initials', W / 2, 178);
+  for (let k = 0; k < 3; k++) {
+    const x = W / 2 - 50 + k * 50;
+    ctx.font = 'bold 40px "Courier New", monospace';
+    ctx.fillStyle = k === G.iniPos ? '#ffd54a' : '#fff';
+    ctx.fillText(LETTERS[G.ini[k]], x, 222);
+    if (k === G.iniPos && blink) rect('#ffd54a', x - 14, 246, 28, 3);
+    if (k === G.iniPos) { ctx.font = '12px "Courier New", monospace'; ctx.fillStyle = '#8ef0ff'; ctx.fillText('▲', x, 192); ctx.fillText('▼', x, 256); }
+  }
+  ctx.font = '12px "Courier New", monospace'; ctx.fillStyle = '#aaa';
+  ctx.fillText(isTouch ? '▲▼ letter   ◀▶ move   JUMP = OK' : 'Type letters, or ▲▼ letter  ◀▶ move  SPACE/Enter = OK', W / 2, 290);
 }
 
 function draw() {
   ctx.clearRect(0, 0, W, H);
   drawScene();
-  if (G.mode === 'title') { drawTitle(); return; }
-  drawHUD();
-  if (G.paused) panel([{ text: 'PAUSED', font: 'bold 28px "Courier New", monospace', color: '#ffd54a' }, { text: 'Press P / Start to keep exploring' }], 140);
-  if (G.mode === 'over' || G.mode === 'win') {
-    panel([
-      { text: G.mode === 'win' ? 'ALL TREASURE FOUND!' : 'GAME OVER', font: 'bold 28px "Courier New", monospace', color: G.mode === 'win' ? '#ffd54a' : '#ff6b5b' },
-      { text: G.msg },
-      { text: 'Final score: ' + G.score, color: '#ffd54a' },
-      { text: 'Treasures: ' + G.got + ' / ' + TOTAL_T, color: '#8ef0ff' },
-      { text: 'High score (' + D.name + '): ' + high },
-      { text: G.overT > 60 ? 'Press SPACE / A / tap to continue' : '' }
-    ], 110);
+  if (G.mode === 'title') drawTitle();
+  else {
+    drawHUD();
+    if (G.paused) panel([
+      { text: 'PAUSED', font: 'bold 28px "Courier New", monospace', color: '#ffd54a', h: 36 },
+      { text: 'P / Start / II: keep exploring' },
+      { text: isTouch ? 'Tap the game screen to quit to the title' : 'Q / View button: quit to the title', color: '#ff9a8a' }
+    ], 130);
+    if (G.mode === 'initials') drawInitials();
+    if (G.mode === 'over' || G.mode === 'win') {
+      panel([
+        { text: G.mode === 'win' ? 'ALL TREASURE FOUND!' : 'GAME OVER', font: 'bold 28px "Courier New", monospace', color: G.mode === 'win' ? '#ffd54a' : '#ff6b5b', h: 34 },
+        { text: G.msg, h: 20 },
+        { text: 'Final score: ' + G.score + '    Treasures: ' + G.got + ' / ' + TOTAL_T, color: '#8ef0ff', h: 26 }
+      ].concat(topLines(), [{ text: G.overT > 60 ? 'Press SPACE / A / tap to continue' : '', h: 30 }]), 60);
+    }
+  }
+  if (isTouch && innerHeight > innerWidth) {
+    rect('rgba(0,0,0,.85)', 0, 0, W, H);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = 'bold 26px "Courier New", monospace'; ctx.fillStyle = '#ffd54a'; ctx.fillText('Turn your device sideways', W / 2, 190);
+    ctx.font = '15px "Courier New", monospace'; ctx.fillStyle = '#ccc'; ctx.fillText('Canopy Quest plays best in landscape', W / 2, 225);
   }
 }
 
